@@ -108,14 +108,16 @@ class DatabaseBackupController extends Controller
 
         try {
             // Step 1: Backup Database (5-30%)
-            $this->updateBackupStatus($backupId, 'processing', 'Membackup database...', 10, 'database');
-            $result = $this->runMysqldump($sqlFilePath);
+            $this->updateBackupStatus($backupId, 'processing', 'Menghubungkan ke database...', 6, 'database');
+            $result = $this->runMysqldump($sqlFilePath, $backupId);
             
             if ($result !== true) {
                 $this->updateBackupStatus($backupId, 'failed', $result, 0, 'database');
                 return response()->json(['success' => false, 'message' => $result]);
             }
-            $this->updateBackupStatus($backupId, 'processing', 'Database berhasil dibackup', 30, 'database');
+            
+            $dbSize = $this->formatBytes(filesize($sqlFilePath));
+            $this->updateBackupStatus($backupId, 'processing', "Database selesai ({$dbSize})", 30, 'database');
 
             // Step 2: Buat ZIP (30-40%)
             $this->updateBackupStatus($backupId, 'processing', 'Membuat file ZIP...', 35, 'zip');
@@ -132,7 +134,7 @@ class DatabaseBackupController extends Controller
             // Step 3: Tambahkan storage files (40-90%)
             $storagePublicPath = storage_path('app/public');
             if (File::isDirectory($storagePublicPath)) {
-                $this->updateBackupStatus($backupId, 'processing', 'Menghitung file storage...', 45, 'storage');
+                $this->updateBackupStatus($backupId, 'processing', 'Menghitung file storage...', 42, 'storage');
                 
                 $files = new \RecursiveIteratorIterator(
                     new \RecursiveDirectoryIterator($storagePublicPath, \RecursiveDirectoryIterator::SKIP_DOTS),
@@ -142,25 +144,45 @@ class DatabaseBackupController extends Controller
                 $fileList = iterator_to_array($files);
                 $totalFiles = count($fileList);
                 $processedFiles = 0;
+                $totalSize = 0;
                 
-                $this->updateBackupStatus($backupId, 'processing', "Ditemukan {$totalFiles} file", 50, 'storage');
+                $this->updateBackupStatus($backupId, 'processing', "Ditemukan {$totalFiles} file storage", 45, 'storage', [
+                    'total_files' => $totalFiles,
+                    'processed_files' => 0
+                ]);
                 
                 foreach ($fileList as $file) {
                     if (!$file->isDir()) {
                         $filePath = $file->getRealPath();
                         $relativePath = 'storage/' . substr($filePath, strlen($storagePublicPath) + 1);
+                        $fileSize = filesize($filePath);
+                        $totalSize += $fileSize;
                         $zip->addFile($filePath, $relativePath);
                         $processedFiles++;
                         
-                        // Update setiap 20 file
-                        if ($processedFiles % 20 === 0 || $processedFiles === $totalFiles) {
-                            $progress = 50 + (($processedFiles / max($totalFiles, 1)) * 40);
+                        // Update setiap 10 file untuk progress lebih smooth
+                        if ($processedFiles % 10 === 0 || $processedFiles === $totalFiles) {
+                            $progress = 45 + (($processedFiles / max($totalFiles, 1)) * 45);
+                            $currentFileName = basename($filePath);
                             $this->updateBackupStatus($backupId, 'processing', 
-                                "Menambahkan file ({$processedFiles}/{$totalFiles})...", 
-                                round($progress), 'storage');
+                                "File: {$currentFileName}", 
+                                round($progress), 'storage', [
+                                    'total_files' => $totalFiles,
+                                    'processed_files' => $processedFiles,
+                                    'current_file' => $currentFileName,
+                                    'total_size' => $this->formatBytes($totalSize)
+                                ]);
                         }
                     }
                 }
+                
+                $this->updateBackupStatus($backupId, 'processing', 
+                    "Storage selesai ({$totalFiles} file, " . $this->formatBytes($totalSize) . ")", 
+                    90, 'storage', [
+                        'total_files' => $totalFiles,
+                        'processed_files' => $totalFiles,
+                        'total_size' => $this->formatBytes($totalSize)
+                    ]);
             }
 
             // Step 4: Finalisasi (90-100%)
@@ -170,6 +192,8 @@ class DatabaseBackupController extends Controller
             // Hapus SQL temp
             if (file_exists($sqlFilePath)) unlink($sqlFilePath);
 
+            $this->updateBackupStatus($backupId, 'processing', 'Memverifikasi file backup...', 95, 'finalize');
+
             // Verifikasi
             if (!file_exists($zipFilePath) || filesize($zipFilePath) === 0) {
                 $this->updateBackupStatus($backupId, 'failed', 'File backup kosong', 0, 'finalize');
@@ -178,7 +202,7 @@ class DatabaseBackupController extends Controller
 
             $fileSize = $this->formatBytes(filesize($zipFilePath));
             $this->updateBackupStatus($backupId, 'completed', 
-                "Backup berhasil: {$zipFileName} ({$fileSize})", 100, 'done');
+                "Backup selesai: {$zipFileName} ({$fileSize})", 100, 'done');
 
             return response()->json([
                 'success' => true,
@@ -199,7 +223,7 @@ class DatabaseBackupController extends Controller
     /**
      * Update backup status ke file
      */
-    private function updateBackupStatus($backupId, $status, $message, $progress = 0, $step = '')
+    private function updateBackupStatus($backupId, $status, $message, $progress = 0, $step = '', $details = [])
     {
         $statusFile = storage_path('app/backup_status_' . $backupId . '.json');
         file_put_contents($statusFile, json_encode([
@@ -207,6 +231,7 @@ class DatabaseBackupController extends Controller
             'message' => $message,
             'progress' => $progress,
             'step' => $step,
+            'details' => $details,
             'updated_at' => now()->toDateTimeString(),
         ]));
     }
@@ -214,7 +239,7 @@ class DatabaseBackupController extends Controller
     /**
      * Run mysqldump directly atau PHP-based backup
      */
-    private function runMysqldump($filePath)
+    private function runMysqldump($filePath, $backupId = null)
     {
         $dbHost = config('database.connections.mysql.host');
         $dbPort = config('database.connections.mysql.port', '3306');
@@ -223,13 +248,13 @@ class DatabaseBackupController extends Controller
         $dbPass = config('database.connections.mysql.password');
 
         // Gunakan PHP-based backup (lebih reliable, tidak perlu mysqldump binary)
-        return $this->backupDatabaseWithPHP($filePath, $dbHost, $dbPort, $dbName, $dbUser, $dbPass);
+        return $this->backupDatabaseWithPHP($filePath, $dbHost, $dbPort, $dbName, $dbUser, $dbPass, $backupId);
     }
 
     /**
-     * Backup database menggunakan PHP PDO (tanpa mysqldump)
+     * Backup database menggunakan PHP PDO (tanpa mysqldump) dengan progress realtime
      */
-    private function backupDatabaseWithPHP($filePath, $host, $port, $database, $user, $pass)
+    private function backupDatabaseWithPHP($filePath, $host, $port, $database, $user, $pass, $backupId = null)
     {
         try {
             $pdo = new \PDO(
@@ -250,8 +275,33 @@ class DatabaseBackupController extends Controller
 
             // Get all tables
             $tables = $pdo->query("SHOW TABLES")->fetchAll(\PDO::FETCH_COLUMN);
+            $totalTables = count($tables);
+            $processedTables = 0;
+            $totalRows = 0;
+
+            if ($backupId) {
+                $this->updateBackupStatus($backupId, 'processing', "Ditemukan {$totalTables} tabel", 8, 'database', [
+                    'total_tables' => $totalTables,
+                    'current_table' => '',
+                    'processed_tables' => 0,
+                    'total_rows' => 0
+                ]);
+            }
 
             foreach ($tables as $table) {
+                $processedTables++;
+                
+                // Update status: sedang backup tabel ini
+                if ($backupId) {
+                    $progress = 8 + (($processedTables / $totalTables) * 20); // 8-28%
+                    $this->updateBackupStatus($backupId, 'processing', "Backup tabel: {$table}", round($progress), 'database', [
+                        'total_tables' => $totalTables,
+                        'current_table' => $table,
+                        'processed_tables' => $processedTables,
+                        'total_rows' => $totalRows
+                    ]);
+                }
+
                 // Get create table statement
                 $createTable = $pdo->query("SHOW CREATE TABLE `{$table}`")->fetch(\PDO::FETCH_ASSOC);
                 $output .= "\n-- Table structure for `{$table}`\n";
@@ -260,9 +310,11 @@ class DatabaseBackupController extends Controller
 
                 // Get table data
                 $rows = $pdo->query("SELECT * FROM `{$table}`")->fetchAll(\PDO::FETCH_ASSOC);
+                $rowCount = count($rows);
+                $totalRows += $rowCount;
                 
-                if (count($rows) > 0) {
-                    $output .= "-- Data for `{$table}`\n";
+                if ($rowCount > 0) {
+                    $output .= "-- Data for `{$table}` ({$rowCount} rows)\n";
                     
                     foreach ($rows as $row) {
                         $values = array_map(function($value) use ($pdo) {
@@ -274,11 +326,31 @@ class DatabaseBackupController extends Controller
                     }
                     $output .= "\n";
                 }
+
+                // Update progress setelah selesai backup tabel
+                if ($backupId) {
+                    $progress = 8 + (($processedTables / $totalTables) * 20);
+                    $this->updateBackupStatus($backupId, 'processing', "Selesai: {$table} ({$rowCount} baris)", round($progress), 'database', [
+                        'total_tables' => $totalTables,
+                        'current_table' => $table,
+                        'processed_tables' => $processedTables,
+                        'total_rows' => $totalRows,
+                        'last_table_rows' => $rowCount
+                    ]);
+                }
             }
 
             $output .= "SET FOREIGN_KEY_CHECKS=1;\n";
 
             // Write to file
+            if ($backupId) {
+                $this->updateBackupStatus($backupId, 'processing', "Menyimpan {$totalTables} tabel ({$totalRows} baris)...", 28, 'database', [
+                    'total_tables' => $totalTables,
+                    'processed_tables' => $totalTables,
+                    'total_rows' => $totalRows
+                ]);
+            }
+            
             file_put_contents($filePath, $output);
 
             if (!file_exists($filePath) || filesize($filePath) === 0) {

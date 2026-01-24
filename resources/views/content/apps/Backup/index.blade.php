@@ -181,6 +181,49 @@ use Illuminate\Support\Facades\File;
   margin-bottom: 0.5rem;
   color: #10b981;
 }
+.loading-detail {
+  background: rgba(255,255,255,0.1);
+  border-radius: 8px;
+  padding: 1rem;
+  margin: 1rem auto;
+  max-width: 320px;
+  text-align: left;
+}
+.loading-detail-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.25rem 0;
+  font-size: 0.8rem;
+  border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+.loading-detail-row:last-child {
+  border-bottom: none;
+}
+.loading-detail-label {
+  opacity: 0.7;
+}
+.loading-detail-value {
+  font-weight: 600;
+  color: #10b981;
+}
+.loading-current-item {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  margin: 0.75rem auto;
+  max-width: 320px;
+  font-size: 0.75rem;
+  font-family: monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: pulse-glow 1.5s ease-in-out infinite;
+}
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 5px rgba(16, 185, 129, 0.3); }
+  50% { box-shadow: 0 0 15px rgba(16, 185, 129, 0.6); }
+}
 .loading-steps {
   display: flex;
   justify-content: center;
@@ -264,6 +307,9 @@ document.addEventListener("DOMContentLoaded", function() {
         $('#loading-percentage').hide().text('0%');
         $('#loading-steps').hide();
         $('#loading-step-labels').hide();
+        $('#loading-detail').hide();
+        $('#loading-current-item').hide();
+        $('#detail-tables, #detail-rows, #detail-files, #detail-size').hide();
         $('.loading-step').removeClass('active done');
         
         if (type === 'full') {
@@ -273,6 +319,8 @@ document.addEventListener("DOMContentLoaded", function() {
                 $('#loading-percentage').show();
                 $('#loading-steps').show();
                 $('#loading-step-labels').show();
+                $('#loading-detail').show();
+                $('#loading-current-item').show();
             }
         } else {
             $('#loading-type-icon').removeClass('ri-folder-zip-line').addClass('ri-database-2-line');
@@ -284,11 +332,55 @@ document.addEventListener("DOMContentLoaded", function() {
         $('.loading-overlay').css('display', 'flex');
     }
     
-    function updateProgress(progress, message, step) {
+    function updateProgress(progress, message, step, details = {}) {
         $('#loading-percentage').text(progress + '%');
         $('#loading-progress-bar').css('width', progress + '%');
         if (message) {
             $('#loading-message').text(message);
+        }
+        
+        // Update current item with appropriate icon
+        if (details.current_table) {
+            $('#current-item-icon').removeClass().addClass('ri-table-line me-1');
+            $('#current-item-name').text(details.current_table);
+            $('#loading-current-item').show();
+        } else if (details.current_file) {
+            // Determine icon based on file extension
+            let icon = 'ri-file-line';
+            const file = details.current_file.toLowerCase();
+            if (file.match(/\.(jpg|jpeg|png|gif|webp|svg)$/)) icon = 'ri-image-line';
+            else if (file.match(/\.(pdf)$/)) icon = 'ri-file-pdf-line';
+            else if (file.match(/\.(doc|docx)$/)) icon = 'ri-file-word-line';
+            else if (file.match(/\.(xls|xlsx)$/)) icon = 'ri-file-excel-line';
+            
+            $('#current-item-icon').removeClass().addClass(icon + ' me-1');
+            $('#current-item-name').text(details.current_file);
+            $('#loading-current-item').show();
+        }
+        
+        // Update detail info based on step
+        if (step === 'database' && details.total_tables) {
+            $('#detail-tables').show();
+            $('#detail-tables-value').text(details.processed_tables || 0);
+            $('#detail-tables-total').text(details.total_tables);
+            
+            if (details.total_rows !== undefined) {
+                $('#detail-rows').show();
+                $('#detail-rows-value').text(details.total_rows.toLocaleString());
+            }
+        }
+        
+        if (step === 'storage' && details.total_files) {
+            $('#detail-tables').hide();
+            $('#detail-rows').hide();
+            $('#detail-files').show();
+            $('#detail-files-value').text(details.processed_files || 0);
+            $('#detail-files-total').text(details.total_files);
+            
+            if (details.total_size) {
+                $('#detail-size').show();
+                $('#detail-size-value').text(details.total_size);
+            }
         }
         
         // Update step indicators
@@ -476,7 +568,8 @@ document.addEventListener("DOMContentLoaded", function() {
                         updateProgress(
                             response.progress, 
                             response.message || 'Memproses...', 
-                            response.step || 'database'
+                            response.step || 'database',
+                            response.details || {}
                         );
                     }
                     
@@ -487,7 +580,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     }
                 }
             });
-        }, 1000); // Check setiap 1 detik
+        }, 500); // Check setiap 0.5 detik untuk update lebih realtime
     }
 
     // Event DELETE dengan konfirmasi modern - HANYA 2 BUTTON
@@ -556,9 +649,36 @@ document.addEventListener("DOMContentLoaded", function() {
             <span id="loading-message">Mohon tunggu</span>
             <span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
         </div>
+        
+        <!-- Current item being processed -->
+        <div class="loading-current-item" id="loading-current-item" style="display: none;">
+            <i class="ri-table-line me-1" id="current-item-icon"></i><span id="current-item-name">-</span>
+        </div>
+        
         <div class="loading-progress">
             <div class="loading-progress-bar" id="loading-progress-bar"></div>
         </div>
+        
+        <!-- Detail info -->
+        <div class="loading-detail" id="loading-detail" style="display: none;">
+            <div class="loading-detail-row" id="detail-tables" style="display: none;">
+                <span class="loading-detail-label">Tabel</span>
+                <span class="loading-detail-value"><span id="detail-tables-value">0</span> / <span id="detail-tables-total">0</span></span>
+            </div>
+            <div class="loading-detail-row" id="detail-rows" style="display: none;">
+                <span class="loading-detail-label">Total Baris</span>
+                <span class="loading-detail-value" id="detail-rows-value">0</span>
+            </div>
+            <div class="loading-detail-row" id="detail-files" style="display: none;">
+                <span class="loading-detail-label">File</span>
+                <span class="loading-detail-value"><span id="detail-files-value">0</span> / <span id="detail-files-total">0</span></span>
+            </div>
+            <div class="loading-detail-row" id="detail-size" style="display: none;">
+                <span class="loading-detail-label">Ukuran</span>
+                <span class="loading-detail-value" id="detail-size-value">0 B</span>
+            </div>
+        </div>
+        
         <!-- Step indicators untuk backup lengkap -->
         <div class="loading-steps" id="loading-steps" style="display: none;">
             <div class="loading-step" data-step="database" title="Database"></div>
