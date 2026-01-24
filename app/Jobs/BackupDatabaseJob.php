@@ -94,50 +94,61 @@ class BackupDatabaseJob implements ShouldQueue
         $sqlFilePath = $backupPath . '/' . $sqlFileName;
 
         try {
-            // 1. Backup Database
-            $this->updateStatus('processing', 'Membackup database...');
+            // Step 1: Backup Database (0-30%)
+            $this->updateStatus('processing', 'Membackup database...', 5, 'database');
             $dbBackupResult = $this->backupDatabase($sqlFilePath);
             if ($dbBackupResult !== true) {
-                $this->updateStatus('failed', $dbBackupResult);
+                $this->updateStatus('failed', $dbBackupResult, 0, 'database');
                 return;
             }
+            $this->updateStatus('processing', 'Database berhasil dibackup', 30, 'database');
 
-            // 2. Buat ZIP
-            $this->updateStatus('processing', 'Membuat file ZIP...');
+            // Step 2: Membuat ZIP (30-40%)
+            $this->updateStatus('processing', 'Membuat file ZIP...', 35, 'zip');
             $zip = new ZipArchive();
             if ($zip->open($zipFilePath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
                 if (file_exists($sqlFilePath)) {
                     unlink($sqlFilePath);
                 }
-                $this->updateStatus('failed', 'Gagal membuat file ZIP.');
+                $this->updateStatus('failed', 'Gagal membuat file ZIP.', 0, 'zip');
                 return;
             }
 
             // Tambahkan file SQL ke ZIP
             $zip->addFile($sqlFilePath, 'database/' . $sqlFileName);
+            $this->updateStatus('processing', 'File database ditambahkan ke ZIP', 40, 'zip');
 
-            // 3. Tambahkan folder storage/app/public ke ZIP
-            $this->updateStatus('processing', 'Menambahkan file storage...');
+            // Step 3: Tambahkan folder storage/app/public ke ZIP (40-90%)
             $storagePublicPath = storage_path('app/public');
             if (File::isDirectory($storagePublicPath)) {
-                $this->addFolderToZip($zip, $storagePublicPath, 'storage');
+                $this->updateStatus('processing', 'Menghitung file storage...', 45, 'storage');
+                
+                // Hitung total file untuk progress
+                $totalFiles = $this->countFilesInDirectory($storagePublicPath);
+                $this->updateStatus('processing', "Ditemukan {$totalFiles} file storage", 50, 'storage');
+                
+                // Tambahkan file dengan progress
+                $this->addFolderToZipWithProgress($zip, $storagePublicPath, 'storage', $totalFiles, 50, 90);
             }
 
+            // Step 4: Finalisasi ZIP (90-100%)
+            $this->updateStatus('processing', 'Memfinalisasi file backup...', 92, 'finalize');
             $zip->close();
 
             // Hapus file SQL temporary
             if (file_exists($sqlFilePath)) {
                 unlink($sqlFilePath);
             }
+            $this->updateStatus('processing', 'Memverifikasi file backup...', 95, 'finalize');
 
             // Verifikasi file ZIP
             if (!file_exists($zipFilePath) || filesize($zipFilePath) === 0) {
-                $this->updateStatus('failed', 'Backup gagal: File ZIP kosong.');
+                $this->updateStatus('failed', 'Backup gagal: File ZIP kosong.', 0, 'finalize');
                 return;
             }
 
             $fileSize = $this->formatBytes(filesize($zipFilePath));
-            $this->updateStatus('completed', "Backup lengkap berhasil: {$zipFileName} ({$fileSize})");
+            $this->updateStatus('completed', "Backup lengkap berhasil: {$zipFileName} ({$fileSize})", 100, 'done');
 
         } catch (\Exception $e) {
             // Cleanup
@@ -252,6 +263,64 @@ class BackupDatabaseJob implements ShouldQueue
     }
 
     /**
+     * Tambahkan folder ke ZIP dengan progress tracking
+     */
+    private function addFolderToZipWithProgress(ZipArchive $zip, $folderPath, $zipFolder, $totalFiles, $startProgress, $endProgress)
+    {
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($folderPath, RecursiveDirectoryIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::LEAVES_ONLY
+        );
+
+        $processedFiles = 0;
+        $progressRange = $endProgress - $startProgress;
+        $lastUpdateAt = 0;
+
+        foreach ($files as $file) {
+            if (!$file->isDir()) {
+                $filePath = $file->getRealPath();
+                $relativePath = $zipFolder . '/' . substr($filePath, strlen($folderPath) + 1);
+                $zip->addFile($filePath, $relativePath);
+                
+                $processedFiles++;
+                
+                // Update progress setiap 10 file atau setiap 2 detik
+                $currentTime = time();
+                if ($processedFiles % 10 === 0 || ($currentTime - $lastUpdateAt) >= 2) {
+                    $currentProgress = $startProgress + (($processedFiles / max($totalFiles, 1)) * $progressRange);
+                    $this->updateStatus(
+                        'processing', 
+                        "Menambahkan file storage ({$processedFiles}/{$totalFiles})...", 
+                        round($currentProgress), 
+                        'storage'
+                    );
+                    $lastUpdateAt = $currentTime;
+                }
+            }
+        }
+    }
+
+    /**
+     * Hitung jumlah file dalam directory
+     */
+    private function countFilesInDirectory($path)
+    {
+        $count = 0;
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($path, RecursiveDirectoryIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        
+        foreach ($files as $file) {
+            if (!$file->isDir()) {
+                $count++;
+            }
+        }
+        
+        return $count;
+    }
+
+    /**
      * Check if command exists
      */
     private function commandExists($command)
@@ -295,12 +364,14 @@ class BackupDatabaseJob implements ShouldQueue
     /**
      * Update backup status di file (bukan cache database)
      */
-    private function updateStatus($status, $message)
+    private function updateStatus($status, $message, $progress = 0, $step = '')
     {
         $statusFile = storage_path('app/backup_status_' . $this->backupId . '.json');
         file_put_contents($statusFile, json_encode([
             'status' => $status,
             'message' => $message,
+            'progress' => $progress,
+            'step' => $step,
             'updated_at' => now()->toDateTimeString(),
         ]));
     }

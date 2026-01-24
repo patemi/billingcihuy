@@ -82,14 +82,146 @@ use Illuminate\Support\Facades\File;
 .loading-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(24, 24, 27, 0.5);
-  backdrop-filter: blur(4px);
+  background: rgba(24, 24, 27, 0.7);
+  backdrop-filter: blur(8px);
   display: none;
   align-items: center;
   justify-content: center;
   z-index: 9999;
 }
-.spinner-border-custom { width: 3rem; height: 3rem; border-width: 0.3rem; }
+.loading-content {
+  text-align: center;
+  color: #fff;
+}
+.loading-icon {
+  width: 80px;
+  height: 80px;
+  margin: 0 auto 1.5rem;
+  position: relative;
+}
+.loading-icon .spinner-ring {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border: 4px solid rgba(255,255,255,0.1);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+.loading-icon .spinner-ring:nth-child(2) {
+  width: 60px;
+  height: 60px;
+  top: 10px;
+  left: 10px;
+  border-top-color: #059669;
+  animation-duration: 0.8s;
+  animation-direction: reverse;
+}
+.loading-icon .spinner-ring:nth-child(3) {
+  width: 40px;
+  height: 40px;
+  top: 20px;
+  left: 20px;
+  border-top-color: #fbbf24;
+  animation-duration: 0.6s;
+}
+.loading-icon i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 1.5rem;
+  color: #fff;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.5; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); }
+}
+.loading-title {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+.loading-message {
+  font-size: 0.9rem;
+  opacity: 0.8;
+  margin-bottom: 1rem;
+}
+.loading-progress {
+  width: 280px;
+  height: 8px;
+  background: rgba(255,255,255,0.2);
+  border-radius: 4px;
+  margin: 0 auto 1rem;
+  overflow: hidden;
+}
+.loading-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #059669, #10b981, #34d399);
+  border-radius: 4px;
+  transition: width 0.3s ease;
+  width: 0%;
+}
+.loading-progress-bar.indeterminate {
+  width: 100%;
+  background-size: 200% 100%;
+  animation: progress-flow 1.5s linear infinite;
+}
+@keyframes progress-flow {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+.loading-percentage {
+  font-size: 2rem;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+  color: #10b981;
+}
+.loading-steps {
+  display: flex;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+.loading-step {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.3);
+  transition: all 0.3s ease;
+}
+.loading-step.active {
+  background: #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+}
+.loading-step.done {
+  background: #10b981;
+}
+.loading-step-labels {
+  display: flex;
+  justify-content: center;
+  gap: 1.5rem;
+  margin-top: 0.75rem;
+  font-size: 0.7rem;
+  opacity: 0.7;
+}
+.loading-dots {
+  display: inline-block;
+}
+.loading-dots span {
+  animation: dots 1.4s infinite;
+  opacity: 0;
+}
+.loading-dots span:nth-child(2) { animation-delay: 0.2s; }
+.loading-dots span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes dots {
+  0%, 60%, 100% { opacity: 0; }
+  30% { opacity: 1; }
+}
 .badge.bg-label-info { background: #18181b !important; color: #fafafa !important; }
 .empty-state {
   padding: 4rem 2rem;
@@ -123,13 +255,239 @@ use Illuminate\Support\Facades\File;
 @section('page-script')
 <script>
 document.addEventListener("DOMContentLoaded", function() {
+    let statusCheckInterval = null;
+    
     // Helper function untuk loading overlay
-    function showLoading() {
+    function showLoading(type = 'db', message = 'Mohon tunggu', showProgress = false) {
+        // Reset state
+        $('#loading-progress-bar').removeClass('indeterminate').css('width', '0%');
+        $('#loading-percentage').hide().text('0%');
+        $('#loading-steps').hide();
+        $('#loading-step-labels').hide();
+        $('.loading-step').removeClass('active done');
+        
+        if (type === 'full') {
+            $('#loading-type-icon').removeClass('ri-database-2-line').addClass('ri-folder-zip-line');
+            $('#loading-title').text('Backup Lengkap');
+            if (showProgress) {
+                $('#loading-percentage').show();
+                $('#loading-steps').show();
+                $('#loading-step-labels').show();
+            }
+        } else {
+            $('#loading-type-icon').removeClass('ri-folder-zip-line').addClass('ri-database-2-line');
+            $('#loading-title').text('Backup Database');
+            // Untuk backup DB, gunakan indeterminate progress
+            $('#loading-progress-bar').addClass('indeterminate');
+        }
+        $('#loading-message').text(message);
         $('.loading-overlay').css('display', 'flex');
     }
     
+    function updateProgress(progress, message, step) {
+        $('#loading-percentage').text(progress + '%');
+        $('#loading-progress-bar').css('width', progress + '%');
+        if (message) {
+            $('#loading-message').text(message);
+        }
+        
+        // Update step indicators
+        const steps = ['database', 'zip', 'storage', 'finalize', 'done'];
+        const currentStepIndex = steps.indexOf(step);
+        
+        $('.loading-step').each(function(index) {
+            const stepName = $(this).data('step');
+            const stepIndex = steps.indexOf(stepName);
+            
+            if (stepIndex < currentStepIndex) {
+                $(this).removeClass('active').addClass('done');
+            } else if (stepIndex === currentStepIndex) {
+                $(this).removeClass('done').addClass('active');
+            } else {
+                $(this).removeClass('active done');
+            }
+        });
+    }
+    
     function hideLoading() {
+        if (statusCheckInterval) {
+            clearInterval(statusCheckInterval);
+            statusCheckInterval = null;
+        }
         $('.loading-overlay').fadeOut(300);
+    }
+
+    // Backup Database (Quick)
+    $('#btn-backup-db').on('click', function(e) {
+        e.preventDefault();
+        
+        Swal.fire({
+            title: 'Backup Database',
+            text: 'Mulai backup database sekarang?',
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, Backup!',
+            cancelButtonText: 'Batal',
+            confirmButtonColor: '#18181b',
+            cancelButtonColor: '#8898aa',
+            customClass: {
+                confirmButton: 'btn btn-primary me-2',
+                cancelButton: 'btn btn-secondary'
+            },
+            buttonsStyling: false
+        }).then((result) => {
+            if (result.isConfirmed) {
+                const btn = $(this);
+                btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-2"></span>Memproses...');
+                showLoading();
+                
+                $.ajax({
+                    url: '{{ route("backup.create") }}',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}',
+                        type: 'db'
+                    },
+                    success: function(response) {
+                        hideLoading();
+                        btn.prop('disabled', false).html('<i class="ri-database-2-line"></i> Backup Database');
+                        
+                        Swal.fire({
+                            icon: 'success',
+                            title: 'Berhasil!',
+                            text: response.message || 'Backup database berhasil dibuat.',
+                            timer: 2000,
+                            showConfirmButton: false
+                        }).then(() => {
+                            location.reload();
+                        });
+                    },
+                    error: function(xhr) {
+                        hideLoading();
+                        btn.prop('disabled', false).html('<i class="ri-database-2-line"></i> Backup Database');
+                        
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Gagal!',
+                            text: xhr.responseJSON?.message || 'Terjadi kesalahan saat backup.',
+                        });
+                    }
+                });
+            }
+        });
+    });
+
+    // Backup Lengkap (Database + Storage) - Queue
+    $('#btn-backup-full').on('click', function(e) {
+        e.preventDefault();
+        
+        Swal.fire({
+            title: 'Backup Lengkap',
+            html: '<p>Backup ini akan mencakup:</p>' +
+                  '<ul class="text-start"><li>Database SQL</li><li>Semua file di storage (gambar, PDF, dll)</li></ul>' +
+                  '<p class="text-muted small">Proses berjalan di background, Anda bisa meninggalkan halaman ini.</p>',
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonText: 'Ya, Backup Lengkap!',
+            cancelButtonText: 'Batal',
+            confirmButtonColor: '#059669',
+            cancelButtonColor: '#8898aa',
+            customClass: {
+                confirmButton: 'btn me-2',
+                cancelButton: 'btn btn-secondary'
+            },
+            buttonsStyling: false,
+            didOpen: () => {
+                // Style confirm button
+                $('.swal2-confirm').css({
+                    'background': '#059669',
+                    'border-color': '#059669',
+                    'color': '#fff'
+                });
+            }
+        }).then((result) => {
+            if (result.isConfirmed) {
+                const btn = $(this);
+                btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-2"></span>Memproses...');
+                showLoading('full', 'Mempersiapkan backup lengkap...', true);
+                
+                $.ajax({
+                    url: '{{ route("backup.create") }}',
+                    type: 'POST',
+                    timeout: 600000, // 10 menit timeout
+                    data: {
+                        _token: '{{ csrf_token() }}',
+                        type: 'full'
+                    },
+                    success: function(response) {
+                        btn.prop('disabled', false).html('<i class="ri-folder-zip-line"></i> Backup Lengkap');
+                        
+                        // Backup sekarang langsung, tidak pakai queue
+                        if (response.success) {
+                            updateProgress(100, 'Backup selesai!', 'done');
+                            setTimeout(() => {
+                                hideLoading();
+                                Swal.fire({
+                                    icon: 'success',
+                                    title: 'Berhasil!',
+                                    text: response.message || 'Backup lengkap selesai.',
+                                    timer: 2500,
+                                    showConfirmButton: false
+                                }).then(() => {
+                                    location.reload();
+                                });
+                            }, 500);
+                        } else {
+                            // Backup gagal
+                            hideLoading();
+                            Swal.fire({
+                                icon: 'error',
+                                title: 'Backup Gagal!',
+                                text: response.message || 'Terjadi kesalahan saat backup.',
+                            });
+                        }
+                    },
+                    error: function(xhr) {
+                        hideLoading();
+                        btn.prop('disabled', false).html('<i class="ri-folder-zip-line"></i> Backup Lengkap');
+                        
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Gagal!',
+                            text: xhr.responseJSON?.message || 'Terjadi kesalahan saat backup.',
+                        });
+                    }
+                });
+                
+                // Mulai polling untuk update progress di UI
+                startProgressPolling();
+            }
+        });
+    });
+    
+    // Polling progress untuk update UI saat backup berjalan
+    function startProgressPolling() {
+        statusCheckInterval = setInterval(function() {
+            $.ajax({
+                url: '{{ route("backup.status") }}',
+                type: 'GET',
+                success: function(response) {
+                    if (response.progress !== undefined) {
+                        updateProgress(
+                            response.progress, 
+                            response.message || 'Memproses...', 
+                            response.step || 'database'
+                        );
+                    }
+                    
+                    // Stop polling jika sudah selesai atau gagal
+                    if (response.status === 'completed' || response.status === 'failed') {
+                        clearInterval(statusCheckInterval);
+                        statusCheckInterval = null;
+                    }
+                }
+            });
+        }, 1000); // Check setiap 1 detik
     }
 
     // Event DELETE dengan konfirmasi modern - HANYA 2 BUTTON
@@ -141,7 +499,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
         Swal.fire({
             title: 'Konfirmasi Penghapusan',
-            text: 'Yakin ingin menghapus backup database ini? Data tidak dapat dikembalikan!',
+            text: 'Yakin ingin menghapus backup ini? Data tidak dapat dikembalikan!',
             icon: 'warning',
             showCancelButton: true,
             showDenyButton: false,
@@ -161,14 +519,14 @@ document.addEventListener("DOMContentLoaded", function() {
             if (result.isConfirmed) {
                 const btn = $(form).find('.btn-delete');
                 btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-2"></span>Menghapus...');
-                showLoading();
+                showLoading('db', 'Menghapus file backup');
                 
                 setTimeout(() => {
                     hideLoading();
                     Swal.fire({
                         icon: 'success',
                         title: 'Berhasil!',
-                        text: 'Backup database berhasil dihapus.',
+                        text: 'Backup berhasil dihapus.',
                         timer: 2000,
                         showConfirmButton: false
                     }).then(() => {
@@ -185,8 +543,35 @@ document.addEventListener("DOMContentLoaded", function() {
 @section('content')
 <!-- Loading Overlay -->
 <div class="loading-overlay">
-    <div class="spinner-border spinner-border-custom text-light" role="status">
-        <span class="visually-hidden">Loading...</span>
+    <div class="loading-content">
+        <div class="loading-icon">
+            <div class="spinner-ring"></div>
+            <div class="spinner-ring"></div>
+            <div class="spinner-ring"></div>
+            <i class="ri-database-2-line" id="loading-type-icon"></i>
+        </div>
+        <div class="loading-percentage" id="loading-percentage" style="display: none;">0%</div>
+        <div class="loading-title" id="loading-title">Memproses Backup</div>
+        <div class="loading-message">
+            <span id="loading-message">Mohon tunggu</span>
+            <span class="loading-dots"><span>.</span><span>.</span><span>.</span></span>
+        </div>
+        <div class="loading-progress">
+            <div class="loading-progress-bar" id="loading-progress-bar"></div>
+        </div>
+        <!-- Step indicators untuk backup lengkap -->
+        <div class="loading-steps" id="loading-steps" style="display: none;">
+            <div class="loading-step" data-step="database" title="Database"></div>
+            <div class="loading-step" data-step="zip" title="ZIP"></div>
+            <div class="loading-step" data-step="storage" title="Storage"></div>
+            <div class="loading-step" data-step="finalize" title="Selesai"></div>
+        </div>
+        <div class="loading-step-labels" id="loading-step-labels" style="display: none;">
+            <span>Database</span>
+            <span>ZIP</span>
+            <span>Storage</span>
+            <span>Selesai</span>
+        </div>
     </div>
 </div>
 
@@ -201,18 +586,52 @@ document.addEventListener("DOMContentLoaded", function() {
                             <h4 class="mb-1 fw-bold">
                                 <i class="ri-database-2-line me-2"></i>Backup Database
                             </h4>
-                            <p class="mb-0 opacity-75 small">Kelola backup database sistem</p>
+                            <p class="mb-0 opacity-75 small">Kelola backup database dan file storage sistem</p>
                         </div>
-                        <div class="d-flex mt-3 mt-md-0">
-                            <a href="{{ route('backup.create') }}" class="btn btn-primary btn-add">
+                        <div class="d-flex gap-2 mt-3 mt-md-0">
+                            <button type="button" id="btn-backup-db" class="btn btn-primary btn-add">
                                 <i class="ri-database-2-line"></i>
-                                Buat Backup Baru
-                            </a>
+                                Backup Database
+                            </button>
+                            <button type="button" id="btn-backup-full" class="btn btn-add" style="background: #059669 !important; border-color: #059669 !important;">
+                                <i class="ri-folder-zip-line"></i>
+                                Backup Lengkap
+                            </button>
                         </div>
                     </div>
                 </div>
 
                 <div class="card-body p-0">
+                    <!-- Info Cards -->
+                    <div class="row mx-3 mt-3 g-3">
+                        <div class="col-md-6">
+                            <div class="border rounded-3 p-3" style="background: #f8fafc; border-color: #e4e4e7 !important;">
+                                <div class="d-flex align-items-center mb-2">
+                                    <div class="rounded-circle p-2 me-2" style="background: #18181b;">
+                                        <i class="ri-database-2-line text-white"></i>
+                                    </div>
+                                    <strong>Backup Database</strong>
+                                </div>
+                                <small class="text-muted">
+                                    Backup cepat hanya untuk database SQL. Cocok untuk backup harian atau sebelum update sistem.
+                                </small>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="border rounded-3 p-3" style="background: #f0fdf4; border-color: #bbf7d0 !important;">
+                                <div class="d-flex align-items-center mb-2">
+                                    <div class="rounded-circle p-2 me-2" style="background: #059669;">
+                                        <i class="ri-folder-zip-line text-white"></i>
+                                    </div>
+                                    <strong>Backup Lengkap</strong>
+                                </div>
+                                <small class="text-muted">
+                                    Backup database + semua file di storage (gambar, PDF, dokumen). Proses berjalan di background.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+
                     @if(session('success'))
                         <div class="alert alert-success mx-3 mt-3 mb-0">
                             <i class="ri-checkbox-circle-line me-2"></i>{{ session('success') }}
@@ -232,6 +651,7 @@ document.addEventListener("DOMContentLoaded", function() {
                                     <tr>
                                         <th><i class="ri-hashtag me-1"></i>No</th>
                                         <th><i class="ri-file-line me-1"></i>Nama File</th>
+                                        <th><i class="ri-price-tag-3-line me-1"></i>Tipe</th>
                                         <th><i class="ri-file-info-line me-1"></i>Ukuran</th>
                                         <th class="text-center"><i class="ri-settings-3-line me-1"></i>Aksi</th>
                                     </tr>
@@ -240,23 +660,37 @@ document.addEventListener("DOMContentLoaded", function() {
                                     @foreach($files as $index => $file)
                                         @php
                                             $size = round($file->getSize() / 1024 / 1024, 2) . ' MB';
+                                            $filename = $file->getFilename();
+                                            $isFullBackup = str_contains($filename, 'backup-full') || str_contains($filename, 'full_backup') || str_contains($filename, '_full_');
                                         @endphp
                                         <tr>
                                             <td class="fw-bold">{{ $index + 1 }}</td>
                                             
                                             <td>
                                                 <div class="d-flex align-items-center">
-                                                    <div class="file-icon">
-                                                        <i class="ri-file-zip-line" style="font-size: 1.25rem;"></i>
+                                                    <div class="file-icon" style="{{ $isFullBackup ? 'background: #059669;' : '' }}">
+                                                        <i class="{{ $isFullBackup ? 'ri-folder-zip-line' : 'ri-file-zip-line' }}" style="font-size: 1.25rem;"></i>
                                                     </div>
                                                     <div>
-                                                        <span class="fw-semibold d-block">{{ $file->getFilename() }}</span>
+                                                        <span class="fw-semibold d-block">{{ $filename }}</span>
                                                         <small class="text-muted">
                                                             <i class="ri-time-line me-1"></i>
                                                             {{ date('d M Y H:i', $file->getMTime()) }}
                                                         </small>
                                                     </div>
                                                 </div>
+                                            </td>
+
+                                            <td>
+                                                @if($isFullBackup)
+                                                    <span class="badge" style="background: #059669; padding: 6px 12px;">
+                                                        <i class="ri-folder-zip-line me-1"></i>Lengkap
+                                                    </span>
+                                                @else
+                                                    <span class="badge" style="background: #18181b; padding: 6px 12px;">
+                                                        <i class="ri-database-2-line me-1"></i>Database
+                                                    </span>
+                                                @endif
                                             </td>
                                             
                                             <td>
@@ -294,8 +728,8 @@ document.addEventListener("DOMContentLoaded", function() {
                         <div class="p-4">
                             <div class="empty-state">
                                 <i class="ri-database-2-line d-block"></i>
-                                <p class="mb-0">Belum ada backup database</p>
-                                <small class="text-muted">Klik tombol "Buat Backup Baru" untuk membuat backup pertama</small>
+                                <p class="mb-0">Belum ada backup</p>
+                                <small class="text-muted">Klik tombol "Backup Database" atau "Backup Lengkap" untuk membuat backup</small>
                             </div>
                         </div>
                     @endif

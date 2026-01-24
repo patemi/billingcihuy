@@ -89,36 +89,130 @@ class DatabaseBackupController extends Controller
     }
 
     /**
-     * Full backup via queue (background)
+     * Full backup langsung (tanpa queue) - dengan progress tracking
      */
     private function backupFullQueue($timestamp)
     {
+        set_time_limit(600); // 10 menit max
+        
         $backupId = Str::uuid()->toString();
-
-        // Simpan backup ID di session untuk tracking
         session(['active_backup_id' => $backupId]);
 
-        // Set initial status (file-based) - ini sangat cepat
-        $statusFile = storage_path('app/backup_status_' . $backupId . '.json');
-        file_put_contents($statusFile, json_encode([
-            'status' => 'pending',
-            'message' => 'Backup lengkap dijadwalkan...',
-            'updated_at' => now()->toDateTimeString(),
-        ]));
+        // Set initial status
+        $this->updateBackupStatus($backupId, 'processing', 'Memulai backup lengkap...', 5, 'database');
 
-        // Dispatch job ke queue - non-blocking
-        BackupDatabaseJob::dispatch('full', $timestamp, $backupId);
+        $zipFileName = 'backup-full-' . $timestamp . '.zip';
+        $zipFilePath = $this->backupPath . '/' . $zipFileName;
+        $sqlFileName = 'database-' . $timestamp . '.sql';
+        $sqlFilePath = $this->backupPath . '/' . $sqlFileName;
 
-        return response()->json([
-            'success' => true,
-            'message' => 'Backup lengkap sedang diproses di background.',
-            'backup_id' => $backupId,
-            'completed' => false
-        ]);
+        try {
+            // Step 1: Backup Database (5-30%)
+            $this->updateBackupStatus($backupId, 'processing', 'Membackup database...', 10, 'database');
+            $result = $this->runMysqldump($sqlFilePath);
+            
+            if ($result !== true) {
+                $this->updateBackupStatus($backupId, 'failed', $result, 0, 'database');
+                return response()->json(['success' => false, 'message' => $result]);
+            }
+            $this->updateBackupStatus($backupId, 'processing', 'Database berhasil dibackup', 30, 'database');
+
+            // Step 2: Buat ZIP (30-40%)
+            $this->updateBackupStatus($backupId, 'processing', 'Membuat file ZIP...', 35, 'zip');
+            $zip = new \ZipArchive();
+            if ($zip->open($zipFilePath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+                if (file_exists($sqlFilePath)) unlink($sqlFilePath);
+                $this->updateBackupStatus($backupId, 'failed', 'Gagal membuat file ZIP', 0, 'zip');
+                return response()->json(['success' => false, 'message' => 'Gagal membuat file ZIP']);
+            }
+
+            $zip->addFile($sqlFilePath, 'database/' . $sqlFileName);
+            $this->updateBackupStatus($backupId, 'processing', 'Database ditambahkan ke ZIP', 40, 'zip');
+
+            // Step 3: Tambahkan storage files (40-90%)
+            $storagePublicPath = storage_path('app/public');
+            if (File::isDirectory($storagePublicPath)) {
+                $this->updateBackupStatus($backupId, 'processing', 'Menghitung file storage...', 45, 'storage');
+                
+                $files = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($storagePublicPath, \RecursiveDirectoryIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::LEAVES_ONLY
+                );
+                
+                $fileList = iterator_to_array($files);
+                $totalFiles = count($fileList);
+                $processedFiles = 0;
+                
+                $this->updateBackupStatus($backupId, 'processing', "Ditemukan {$totalFiles} file", 50, 'storage');
+                
+                foreach ($fileList as $file) {
+                    if (!$file->isDir()) {
+                        $filePath = $file->getRealPath();
+                        $relativePath = 'storage/' . substr($filePath, strlen($storagePublicPath) + 1);
+                        $zip->addFile($filePath, $relativePath);
+                        $processedFiles++;
+                        
+                        // Update setiap 20 file
+                        if ($processedFiles % 20 === 0 || $processedFiles === $totalFiles) {
+                            $progress = 50 + (($processedFiles / max($totalFiles, 1)) * 40);
+                            $this->updateBackupStatus($backupId, 'processing', 
+                                "Menambahkan file ({$processedFiles}/{$totalFiles})...", 
+                                round($progress), 'storage');
+                        }
+                    }
+                }
+            }
+
+            // Step 4: Finalisasi (90-100%)
+            $this->updateBackupStatus($backupId, 'processing', 'Memfinalisasi backup...', 92, 'finalize');
+            $zip->close();
+
+            // Hapus SQL temp
+            if (file_exists($sqlFilePath)) unlink($sqlFilePath);
+
+            // Verifikasi
+            if (!file_exists($zipFilePath) || filesize($zipFilePath) === 0) {
+                $this->updateBackupStatus($backupId, 'failed', 'File backup kosong', 0, 'finalize');
+                return response()->json(['success' => false, 'message' => 'File backup kosong']);
+            }
+
+            $fileSize = $this->formatBytes(filesize($zipFilePath));
+            $this->updateBackupStatus($backupId, 'completed', 
+                "Backup berhasil: {$zipFileName} ({$fileSize})", 100, 'done');
+
+            return response()->json([
+                'success' => true,
+                'message' => "Backup lengkap berhasil: {$zipFileName} ({$fileSize})",
+                'completed' => true,
+                'queue' => false
+            ]);
+
+        } catch (\Exception $e) {
+            if (file_exists($sqlFilePath)) unlink($sqlFilePath);
+            if (file_exists($zipFilePath)) unlink($zipFilePath);
+            
+            $this->updateBackupStatus($backupId, 'failed', 'Error: ' . $e->getMessage(), 0, 'database');
+            return response()->json(['success' => false, 'message' => 'Error: ' . $e->getMessage()]);
+        }
     }
 
     /**
-     * Run mysqldump directly
+     * Update backup status ke file
+     */
+    private function updateBackupStatus($backupId, $status, $message, $progress = 0, $step = '')
+    {
+        $statusFile = storage_path('app/backup_status_' . $backupId . '.json');
+        file_put_contents($statusFile, json_encode([
+            'status' => $status,
+            'message' => $message,
+            'progress' => $progress,
+            'step' => $step,
+            'updated_at' => now()->toDateTimeString(),
+        ]));
+    }
+
+    /**
+     * Run mysqldump directly atau PHP-based backup
      */
     private function runMysqldump($filePath)
     {
@@ -128,68 +222,76 @@ class DatabaseBackupController extends Controller
         $dbUser = config('database.connections.mysql.username');
         $dbPass = config('database.connections.mysql.password');
 
-        // Cari mysqldump
-        $mysqldumpPaths = [
-            '/usr/bin/mysqldump',
-            '/usr/local/bin/mysqldump',
-            'mysqldump',
-            '/opt/homebrew/bin/mysqldump',
-        ];
+        // Gunakan PHP-based backup (lebih reliable, tidak perlu mysqldump binary)
+        return $this->backupDatabaseWithPHP($filePath, $dbHost, $dbPort, $dbName, $dbUser, $dbPass);
+    }
 
-        $mysqldump = null;
-        foreach ($mysqldumpPaths as $path) {
-            $check = shell_exec("which $path 2>/dev/null") ?: (file_exists($path) ? $path : null);
-            if ($check) {
-                $mysqldump = trim($check) ?: $path;
-                break;
+    /**
+     * Backup database menggunakan PHP PDO (tanpa mysqldump)
+     */
+    private function backupDatabaseWithPHP($filePath, $host, $port, $database, $user, $pass)
+    {
+        try {
+            $pdo = new \PDO(
+                "mysql:host={$host};port={$port};dbname={$database};charset=utf8mb4",
+                $user,
+                $pass,
+                [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
+            );
+
+            $output = "";
+            $output .= "-- Database Backup\n";
+            $output .= "-- Generated: " . date('Y-m-d H:i:s') . "\n";
+            $output .= "-- Host: {$host}\n";
+            $output .= "-- Database: {$database}\n\n";
+            $output .= "SET FOREIGN_KEY_CHECKS=0;\n";
+            $output .= "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n";
+            $output .= "SET time_zone = \"+00:00\";\n\n";
+
+            // Get all tables
+            $tables = $pdo->query("SHOW TABLES")->fetchAll(\PDO::FETCH_COLUMN);
+
+            foreach ($tables as $table) {
+                // Get create table statement
+                $createTable = $pdo->query("SHOW CREATE TABLE `{$table}`")->fetch(\PDO::FETCH_ASSOC);
+                $output .= "\n-- Table structure for `{$table}`\n";
+                $output .= "DROP TABLE IF EXISTS `{$table}`;\n";
+                $output .= $createTable['Create Table'] . ";\n\n";
+
+                // Get table data
+                $rows = $pdo->query("SELECT * FROM `{$table}`")->fetchAll(\PDO::FETCH_ASSOC);
+                
+                if (count($rows) > 0) {
+                    $output .= "-- Data for `{$table}`\n";
+                    
+                    foreach ($rows as $row) {
+                        $values = array_map(function($value) use ($pdo) {
+                            if ($value === null) return 'NULL';
+                            return $pdo->quote($value);
+                        }, $row);
+                        
+                        $output .= "INSERT INTO `{$table}` VALUES (" . implode(', ', $values) . ");\n";
+                    }
+                    $output .= "\n";
+                }
             }
+
+            $output .= "SET FOREIGN_KEY_CHECKS=1;\n";
+
+            // Write to file
+            file_put_contents($filePath, $output);
+
+            if (!file_exists($filePath) || filesize($filePath) === 0) {
+                return 'Database backup gagal: File kosong.';
+            }
+
+            return true;
+
+        } catch (\PDOException $e) {
+            return 'Database backup gagal: ' . $e->getMessage();
+        } catch (\Exception $e) {
+            return 'Database backup gagal: ' . $e->getMessage();
         }
-
-        if (!$mysqldump) {
-            return 'mysqldump tidak ditemukan.';
-        }
-
-        // Build command
-        $escapedPass = escapeshellarg($dbPass);
-        
-        if (empty($dbPass)) {
-            $command = sprintf(
-                '%s -h %s -P %s -u %s %s > %s 2>&1',
-                escapeshellcmd($mysqldump),
-                escapeshellarg($dbHost),
-                escapeshellarg($dbPort),
-                escapeshellarg($dbUser),
-                escapeshellarg($dbName),
-                escapeshellarg($filePath)
-            );
-        } else {
-            $command = sprintf(
-                '%s -h %s -P %s -u %s -p%s %s > %s 2>&1',
-                escapeshellcmd($mysqldump),
-                escapeshellarg($dbHost),
-                escapeshellarg($dbPort),
-                escapeshellarg($dbUser),
-                $escapedPass,
-                escapeshellarg($dbName),
-                escapeshellarg($filePath)
-            );
-        }
-
-        $output = [];
-        $returnVar = 0;
-        exec($command, $output, $returnVar);
-
-        if ($returnVar !== 0) {
-            if (file_exists($filePath)) unlink($filePath);
-            return 'Database backup gagal: ' . implode(' ', $output);
-        }
-
-        if (!file_exists($filePath) || filesize($filePath) === 0) {
-            if (file_exists($filePath)) unlink($filePath);
-            return 'Database backup gagal: File kosong.';
-        }
-
-        return true;
     }
 
     // API endpoint untuk cek status backup
@@ -198,14 +300,17 @@ class DatabaseBackupController extends Controller
         $backupId = $request->get('id') ?? session('active_backup_id');
         
         if (!$backupId) {
-            return response()->json(['status' => 'idle', 'message' => null]);
+            return response()->json(['status' => 'idle', 'message' => null, 'completed' => false]);
         }
 
         $status = BackupDatabaseJob::getStatus($backupId);
 
         if (!$status) {
-            return response()->json(['status' => 'idle', 'message' => null]);
+            return response()->json(['status' => 'idle', 'message' => null, 'completed' => false]);
         }
+
+        // Add completed flag for easier frontend handling
+        $status['completed'] = ($status['status'] === 'completed');
 
         // Cleanup jika sudah selesai
         if (in_array($status['status'], ['completed', 'failed'])) {
